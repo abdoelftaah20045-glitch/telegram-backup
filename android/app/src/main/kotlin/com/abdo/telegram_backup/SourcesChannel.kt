@@ -4,11 +4,14 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
+import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -23,25 +26,35 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
         private const val BUF = 256 * 1024
     }
 
+    private val io = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+
+    // MediaStore with tens of thousands of rows must never run on the UI
+    // thread, or Android shows "app isn't responding" on the first open.
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
-        try {
-            when (call.method) {
-                "deviceInfo" -> result.success(deviceInfo())
-                "counts" -> result.success(counts())
-                "listMedia" -> result.success(listMedia(call.argument<String>("kind") ?: "images"))
-                "listApps" -> result.success(listApps())
-                "probeApkRead" -> result.success(probeApkRead())
-                "exportApk" -> result.success(exportApk(call.argument<String>("package") ?: ""))
-                "deleteExport" -> {
-                    val p = call.argument<String>("path")
-                    if (p != null) File(p).delete()
-                    result.success(true)
-                }
-                else -> result.notImplemented()
+        io.execute {
+            try {
+                val value = handle(call)
+                main.post { result.success(value) }
+            } catch (t: Throwable) {
+                main.post { result.error("sources_error", t.message ?: t.toString(), null) }
             }
-        } catch (t: Throwable) {
-            result.error("sources_error", t.message ?: t.toString(), null)
         }
+    }
+
+    private fun handle(call: MethodCall): Any? = when (call.method) {
+        "deviceInfo" -> deviceInfo()
+        "counts" -> counts()
+        "listMedia" -> listMedia(call.argument<String>("kind") ?: "images")
+        "listApps" -> listApps()
+        "probeApkRead" -> probeApkRead()
+        "exportApk" -> exportApk(call.argument<String>("package") ?: "")
+        "deleteExport" -> {
+            val p = call.argument<String>("path")
+            if (p != null) File(p).delete()
+            true
+        }
+        else -> throw IllegalArgumentException("unknown method " + call.method)
     }
 
     // ---------------------------------------------------------------- device
@@ -104,9 +117,16 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
         for (kind in listOf("images", "videos", "audio")) {
             var n = 0L
             var bytes = 0L
-            for (m in listMedia(kind)) {
-                n += 1
-                bytes += (m["size"] as? Long) ?: 0L
+            val cols = arrayOf(MediaStore.MediaColumns.SIZE)
+            ctx.contentResolver.query(mediaUri(kind), cols, null, null, null)?.use { c ->
+                val iSize = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                while (c.moveToNext()) {
+                    val size = c.getLong(iSize)
+                    if (size > 0L) {
+                        n += 1
+                        bytes += size
+                    }
+                }
             }
             media[kind] = mapOf("count" to n, "bytes" to bytes)
         }
