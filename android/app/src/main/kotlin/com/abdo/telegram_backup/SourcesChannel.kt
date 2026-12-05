@@ -28,6 +28,7 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
     companion object {
         const val NAME = "tb/sources"
         private const val BUF = 256 * 1024
+        private var wakeLock: PowerManager.WakeLock? = null
     }
 
     private val io = Executors.newSingleThreadExecutor()
@@ -110,10 +111,6 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
             else -> "other"
         }
-    }
-
-    companion object {
-        private var wakeLock: PowerManager.WakeLock? = null
     }
 
     private fun acquireWakeLock() {
