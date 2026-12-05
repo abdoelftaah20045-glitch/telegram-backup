@@ -6,7 +6,8 @@ plugins {
 
 android {
     namespace = "com.abdo.telegram_backup"
-    compileSdk = flutter.compileSdkVersion
+    // permission_handler_android 13 needs API 37 to compile against.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
