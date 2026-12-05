@@ -7,7 +7,9 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SourcesChannel.NAME)
-            .setMethodCallHandler(SourcesChannel(applicationContext))
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SourcesChannel.NAME)
+        channel.setMethodCallHandler(SourcesChannel(applicationContext))
+        // Lets the notification's stop button reach the Dart side.
+        UploadService.channel = channel
     }
 }

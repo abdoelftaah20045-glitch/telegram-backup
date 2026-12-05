@@ -22,11 +22,13 @@ class _HomeScreenState extends State<HomeScreen> {
   int _doneCount = 0;
   int _doneBytes = 0;
   bool _loading = true;
+  bool _wifiOnly = true;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _wifiOnly = App.prefs.getBool('wifi_only') ?? true;
     _load();
   }
 
@@ -62,6 +64,41 @@ class _HomeScreenState extends State<HomeScreen> {
         _loading = false;
       });
     }
+  }
+
+  int get _totalFiles {
+    var n = 0;
+    for (final c in Category.values) {
+      n += _countFor(c)?.count ?? 0;
+    }
+    return n;
+  }
+
+  int get _totalBytes {
+    var b = 0;
+    for (final c in Category.values) {
+      b += _countFor(c)?.bytes ?? 0;
+    }
+    return b;
+  }
+
+  int get _pendingFiles {
+    var n = 0;
+    for (final c in Category.values) {
+      n += _stats[c]?.pendingCount ?? 0;
+    }
+    return n;
+  }
+
+  int get _pendingBytes {
+    var b = 0;
+    for (final c in Category.values) {
+      final count = _countFor(c);
+      final st = _stats[c];
+      if (count == null || st == null || count.count == 0) continue;
+      b += (count.bytes / count.count * st.pendingCount).round();
+    }
+    return b;
   }
 
   CategoryCount? _countFor(Category c) {
@@ -107,9 +144,16 @@ class _HomeScreenState extends State<HomeScreen> {
       );
       return;
     }
+    // The run lives in a foreground service; Android 13+ needs the
+    // notification permission for its progress card to be visible.
+    try {
+      if (await Permission.notification.isDenied) {
+        await Permission.notification.request();
+      }
+    } catch (_) {}
     if (!mounted) return;
     await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => RunScreen(category: c)),
+      MaterialPageRoute(builder: (_) => RunScreen(category: c, wifiOnly: _wifiOnly)),
     );
     _load();
   }
@@ -167,12 +211,38 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   const SizedBox(height: 12),
                   for (final c in Category.values) _categoryCard(c, cs),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 8),
                   Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.cloud_done_outlined),
-                      title: Text('مرفوع على تيليجرام: $_doneCount ملف'),
-                      subtitle: Text(humanBytes(_doneBytes)),
+                    child: SwitchListTile(
+                      value: _wifiOnly,
+                      onChanged: (v) async {
+                        setState(() => _wifiOnly = v);
+                        await App.prefs.setBool('wifi_only', v);
+                      },
+                      secondary: const Icon(Icons.wifi),
+                      title: const Text('الرفع على الواي فاي بس'),
+                      subtitle: const Text('بيقف لوحده لو النت بقى موبايل، ويكمّل لما يرجع'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('الإجمالي', style: TextStyle(fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 8),
+                          Text('على التليفون: $_totalFiles ملف · ${humanBytes(_totalBytes)}',
+                              style: const TextStyle(fontSize: 13)),
+                          const SizedBox(height: 4),
+                          Text('اترفع: $_doneCount ملف · ${humanBytes(_doneBytes)}',
+                              style: const TextStyle(fontSize: 13, color: Color(0xFF1B7F3B))),
+                          const SizedBox(height: 4),
+                          Text('فاضل: $_pendingFiles ملف · ${humanBytes(_pendingBytes)}',
+                              style: const TextStyle(fontSize: 13, color: Color(0xFF8A5B00))),
+                        ],
+                      ),
                     ),
                   ),
                 ],

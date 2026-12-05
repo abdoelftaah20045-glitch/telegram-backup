@@ -6,16 +6,18 @@ import '../sources.dart';
 
 /// Runs one category end to end and shows live progress.
 class RunScreen extends StatefulWidget {
-  const RunScreen({super.key, required this.category});
+  const RunScreen({super.key, required this.category, this.wifiOnly = true});
 
   final Category category;
+  final bool wifiOnly;
 
   @override
   State<RunScreen> createState() => _RunScreenState();
 }
 
 class _RunScreenState extends State<RunScreen> {
-  late final BackupEngine _engine = BackupEngine(tg: App.tg, db: App.db);
+  late final BackupEngine _engine =
+      BackupEngine(tg: App.tg, db: App.db, wifiOnly: widget.wifiOnly);
   BackupProgress? _progress;
   BackupResult? _result;
   bool _running = true;
@@ -24,6 +26,11 @@ class _RunScreenState extends State<RunScreen> {
   @override
   void initState() {
     super.initState();
+    // The stop button on the notification cancels the same run.
+    Sources.onStopTapped(() {
+      _engine.cancel();
+      if (mounted) setState(() {});
+    });
     _run();
   }
 
@@ -87,16 +94,31 @@ class _RunScreenState extends State<RunScreen> {
                     ),
                     if (p.currentName.isNotEmpty) ...[
                       const SizedBox(height: 10),
-                      Text('الحالي: ${p.currentName}',
+                      Text(p.inFlight > 1 ? '${p.inFlight} ملفات بترفع مع بعض · آخرهم: ${p.currentName}' : 'الحالي: ${p.currentName}',
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 12)),
                       if (p.currentTotal > 0)
                         Text(
-                          'الملف الحالي ${(100 * p.currentBytes / p.currentTotal).toStringAsFixed(0)}% '
+                          'الشغالين دلوقتي ${(100 * p.currentBytes / p.currentTotal).toStringAsFixed(0)}% '
                           '(${humanBytes(p.currentBytes)} من ${humanBytes(p.currentTotal)})',
                           style: const TextStyle(fontSize: 12, color: Colors.grey),
                         ),
+                    ],
+                    if (p.waitingForWifi) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          const Icon(Icons.wifi_off, size: 16, color: Colors.orange),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'واقف لحد ما الواي فاي يرجع (الرفع على الواي فاي بس)',
+                              style: TextStyle(fontSize: 12, color: Colors.orange.shade800),
+                            ),
+                          ),
+                        ],
+                      ),
                     ],
                     if (p.failed > 0) ...[
                       const SizedBox(height: 8),

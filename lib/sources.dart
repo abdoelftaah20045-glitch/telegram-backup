@@ -101,6 +101,54 @@ class ApkProbe {
 class Sources {
   static const MethodChannel _ch = MethodChannel('tb/sources');
 
+  /// The notification's stop button arrives here.
+  static void onStopTapped(void Function() callback) {
+    _ch.setMethodCallHandler((call) async {
+      if (call.method == 'stopTapped') callback();
+      return null;
+    });
+  }
+
+  static Future<void> startService(String title, String text) async {
+    try {
+      await _ch.invokeMethod('startService', {'title': title, 'text': text});
+    } catch (_) {}
+  }
+
+  static Future<void> updateService(String title, String text) async {
+    try {
+      await _ch.invokeMethod('updateService', {'title': title, 'text': text});
+    } catch (_) {}
+  }
+
+  static Future<void> stopService() async {
+    try {
+      await _ch.invokeMethod('stopService');
+    } catch (_) {}
+  }
+
+  static Future<void> acquireWakeLock() async {
+    try {
+      await _ch.invokeMethod('acquireWakeLock');
+    } catch (_) {}
+  }
+
+  static Future<void> releaseWakeLock() async {
+    try {
+      await _ch.invokeMethod('releaseWakeLock');
+    } catch (_) {}
+  }
+
+  /// "wifi", "mobile", "other" or "none".
+  static Future<String> networkType() async {
+    try {
+      final v = await _ch.invokeMethod<String>('networkType');
+      return v ?? 'other';
+    } catch (_) {
+      return 'other';
+    }
+  }
+
   static Future<DeviceInfo> deviceInfo() async {
     final r = await _ch.invokeMapMethod<String, dynamic>('deviceInfo');
     final abis = (r?['abis'] as List?)?.map((e) => '$e').toList() ?? <String>[];

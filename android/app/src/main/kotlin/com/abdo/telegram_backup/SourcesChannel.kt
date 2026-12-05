@@ -4,7 +4,10 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -54,12 +57,80 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
             call.argument<String>("kind") ?: "images",
             (call.argument<Number>("id") ?: 0).toLong()
         )
+        "startService" -> {
+            UploadService.start(
+                ctx,
+                call.argument<String>("title") ?: "نسخة تيليجرام",
+                call.argument<String>("text") ?: ""
+            )
+            true
+        }
+        "updateService" -> {
+            UploadService.update(
+                ctx,
+                call.argument<String>("title") ?: "نسخة تيليجرام",
+                call.argument<String>("text") ?: ""
+            )
+            true
+        }
+        "stopService" -> {
+            UploadService.stop(ctx)
+            true
+        }
+        "networkType" -> networkType()
+        "acquireWakeLock" -> {
+            acquireWakeLock()
+            true
+        }
+        "releaseWakeLock" -> {
+            releaseWakeLock()
+            true
+        }
         "deleteExport" -> {
             val p = call.argument<String>("path")
             if (p != null) File(p).delete()
             true
         }
         else -> throw IllegalArgumentException("unknown method " + call.method)
+    }
+
+    // --------------------------------------------------------- run plumbing
+
+    /**
+     * "wifi" also covers ethernet; "mobile" is what the Wi-Fi-only switch
+     * refuses to upload on.
+     */
+    private fun networkType(): String {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val net = cm.activeNetwork ?: return "none"
+        val caps = cm.getNetworkCapabilities(net) ?: return "none"
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
+            else -> "other"
+        }
+    }
+
+    companion object {
+        private var wakeLock: PowerManager.WakeLock? = null
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "telegram_backup:upload").apply {
+            setReferenceCounted(false)
+            acquire(12 * 60 * 60 * 1000L)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } catch (t: Throwable) {
+        }
+        wakeLock = null
     }
 
     // ---------------------------------------------------------------- device
