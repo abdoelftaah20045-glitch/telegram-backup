@@ -38,6 +38,17 @@ class RecordTools {
   /// uploaded. Nothing is downloaded and nothing is uploaded twice, so a fresh
   /// install does not start from zero.
   Future<int> rebuildFromTelegram({void Function(int pages, int found)? onProgress}) async {
+    // The phone has to be in the database first, or there is nothing for the
+    // Telegram messages to match against.
+    for (final c in Category.values) {
+      try {
+        final items = c == Category.apps ? await Sources.listApps() : await Sources.listMedia(c);
+        await db.upsertAll(c.id, items);
+      } catch (_) {
+        // A permission the user has not granted yet: the other categories
+        // still get rebuilt.
+      }
+    }
     final engine = RestoreEngine(tg: tg, db: db);
     await engine.scan(onProgress: onProgress);
     return db.reconcileWithRemote();

@@ -398,22 +398,25 @@ class BackupDb {
   /// Marks local files as uploaded when Telegram already holds the same name
   /// and size. This is what recovers the record after a reinstall: the app
   /// reads Saved Messages instead of trusting a database that is gone.
-  Future<int> reconcileWithRemote() async {
+  Future<int> reconcileWithRemote({String? category}) async {
     final d = await db;
+    final scope = category == null ? '' : 'AND items.category = ?';
+    final args = <Object?>[
+      ItemStatus.done.id,
+      DateTime.now().millisecondsSinceEpoch,
+      ItemStatus.pending.id,
+      ItemStatus.uploading.id,
+      ItemStatus.failed.id,
+      ?category,
+    ];
     return d.rawUpdate(
       "UPDATE items SET status = ?, message_id = ("
       "  SELECT r.message_id FROM remote r WHERE r.category = items.category"
       "  AND r.name = items.name AND r.size = items.size LIMIT 1), updated_at = ? "
       "WHERE status IN (?, ?, ?) AND EXISTS ("
       "  SELECT 1 FROM remote r WHERE r.category = items.category"
-      "  AND r.name = items.name AND r.size = items.size)",
-      [
-        ItemStatus.done.id,
-        DateTime.now().millisecondsSinceEpoch,
-        ItemStatus.pending.id,
-        ItemStatus.uploading.id,
-        ItemStatus.failed.id,
-      ],
+      "  AND r.name = items.name AND r.size = items.size) $scope",
+      args,
     );
   }
 

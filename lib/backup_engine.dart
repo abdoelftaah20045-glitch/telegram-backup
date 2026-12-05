@@ -121,6 +121,9 @@ class BackupEngine {
     final items = await _enumerate(category);
     await db.upsertAll(category.id, items);
     await db.resetUploading(category.id);
+    // Safety net after a reinstall: anything Telegram already holds with the
+    // same name and size is marked uploaded instead of being sent twice.
+    await db.reconcileWithRemote(category: category.id);
     final queue = await db.queue(category.id);
 
     var total = queue.length;
