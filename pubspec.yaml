@@ -1,0 +1,25 @@
+name: telegram_backup
+description: "Backs up an Android phone to the owner's own Telegram account."
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.12.0
+  tdlib: ^1.8.70
+  sqflite: ^2.4.6
+  path_provider: ^2.1.6
+  permission_handler: ^13.0.2
+  shared_preferences: ^2.5.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
