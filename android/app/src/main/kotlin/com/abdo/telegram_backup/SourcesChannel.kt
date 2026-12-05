@@ -110,6 +110,7 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
             call.argument<String>("json") ?: "",
             call.argument<String>("name") ?: "telegram-backup-record.json",
         )
+        "sha256" -> sha256(call.argument<String>("path") ?: "")
         "readRecord" -> readRecord(
             call.argument<String>("name") ?: "telegram-backup-record.json",
         )
@@ -331,6 +332,24 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
             else mapOf("json" to null, "error" to "not_found")
         } catch (t: Throwable) {
             mapOf("json" to null, "error" to (t.message ?: "read_failed"))
+        }
+    }
+
+    /** SHA-256 of the bytes, computed here so large files are not shipped to Dart. */
+    private fun sha256(path: String): Map<String, Any?> {
+        return try {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            FileInputStream(File(path)).use { input ->
+                val buf = ByteArray(BUF)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            mapOf("sha256" to md.digest().joinToString("") { "%02x".format(it) })
+        } catch (t: Throwable) {
+            mapOf("sha256" to null, "error" to (t.message ?: "hash_failed"))
         }
     }
 

@@ -5,13 +5,14 @@ import 'package:sqflite/sqflite.dart';
 
 import 'sources.dart';
 
-enum ItemStatus { pending, uploading, done, failed, missing, tooBig, unsupported }
+enum ItemStatus { pending, uploading, done, assumed, failed, missing, tooBig, unsupported }
 
 extension ItemStatusX on ItemStatus {
   String get id => switch (this) {
         ItemStatus.pending => 'pending',
         ItemStatus.uploading => 'uploading',
         ItemStatus.done => 'done',
+        ItemStatus.assumed => 'assumed',
         ItemStatus.failed => 'failed',
         ItemStatus.missing => 'missing',
         ItemStatus.tooBig => 'too_big',
@@ -21,11 +22,25 @@ extension ItemStatusX on ItemStatus {
   static ItemStatus fromId(String s) => switch (s) {
         'uploading' => ItemStatus.uploading,
         'done' => ItemStatus.done,
+        'assumed' => ItemStatus.assumed,
         'failed' => ItemStatus.failed,
         'missing' => ItemStatus.missing,
         'too_big' => ItemStatus.tooBig,
         'unsupported' => ItemStatus.unsupported,
         _ => ItemStatus.pending,
+      };
+
+  /// "done" means the bytes were verified; "assumed" means only the name and
+  /// size matched something already in Telegram.
+  String get labelAr => switch (this) {
+        ItemStatus.pending => 'فاضل',
+        ItemStatus.uploading => 'بيرفع',
+        ItemStatus.done => 'مرفوع ومتحقق',
+        ItemStatus.assumed => 'مفترض مرفوع (اسم وحجم)',
+        ItemStatus.failed => 'فشل',
+        ItemStatus.missing => 'مش موجود على التليفون',
+        ItemStatus.tooBig => 'أكبر من 2 جيجا',
+        ItemStatus.unsupported => 'أندرويد مانع قراءته',
       };
 }
 
@@ -67,7 +82,8 @@ class ItemRecord {
 
 class CategoryStats {
   CategoryStats(this.doneCount, this.doneBytes, this.pendingCount, this.failedCount,
-      this.missingCount, this.tooBigCount, this.unsupportedCount);
+      this.missingCount, this.tooBigCount, this.unsupportedCount,
+      [this.assumedCount = 0]);
   final int doneCount;
   final int doneBytes;
   final int pendingCount;
@@ -75,9 +91,16 @@ class CategoryStats {
   final int missingCount;
   final int tooBigCount;
   final int unsupportedCount;
+  final int assumedCount;
 
   int get totalCount =>
-      doneCount + pendingCount + failedCount + missingCount + tooBigCount + unsupportedCount;
+      doneCount +
+      assumedCount +
+      pendingCount +
+      failedCount +
+      missingCount +
+      tooBigCount +
+      unsupportedCount;
 }
 
 /// Local record of what was already uploaded, so later runs only send new files.
@@ -94,6 +117,7 @@ class BackupDb {
       date INTEGER NOT NULL,
       file_id INTEGER NOT NULL,
       unique_id TEXT,
+      sha256 TEXT,
       status TEXT NOT NULL,
       error TEXT,
       updated_at INTEGER NOT NULL
@@ -107,7 +131,7 @@ class BackupDb {
     final path = '$dir/backup.db';
     final opened = await openDatabase(
       path,
-      version: 2,
+      version: 3,
       onCreate: (d, v) async {
         await d.execute('''
           CREATE TABLE items(
@@ -120,16 +144,23 @@ class BackupDb {
             mtime INTEGER NOT NULL,
             status TEXT NOT NULL,
             message_id INTEGER,
+            sha256 TEXT,
             error TEXT,
             updated_at INTEGER NOT NULL
           )
         ''');
         await d.execute('CREATE UNIQUE INDEX idx_items_key ON items(category, key)');
         await d.execute('CREATE INDEX idx_items_status ON items(category, status)');
+        await d.execute('CREATE INDEX idx_items_sha ON items(sha256)');
         await d.execute(_remoteTable);
       },
       onUpgrade: (d, from, to) async {
         if (from < 2) await d.execute(_remoteTable);
+        if (from < 3) {
+          if (from >= 2) await d.execute('ALTER TABLE remote ADD COLUMN sha256 TEXT');
+          await d.execute('ALTER TABLE items ADD COLUMN sha256 TEXT');
+          await d.execute('CREATE INDEX IF NOT EXISTS idx_items_sha ON items(sha256)');
+        }
       },
     );
     _db = opened;
@@ -190,7 +221,7 @@ class BackupDb {
   }
 
   Future<void> setStatus(String category, String key, ItemStatus status,
-      {int? messageId, String? error}) async {
+      {int? messageId, String? error, String? sha256}) async {
     final d = await db;
     await d.update(
       'items',
@@ -198,6 +229,7 @@ class BackupDb {
         'status': status.id,
         'message_id': messageId,
         'error': error,
+        'sha256': ?sha256,
         'updated_at': DateTime.now().millisecondsSinceEpoch,
       },
       where: 'category = ? AND key = ?',
@@ -213,6 +245,7 @@ class BackupDb {
       [category],
     );
     var done = 0, doneBytes = 0, pending = 0, failed = 0, missing = 0, tooBig = 0, unsupported = 0;
+    var assumed = 0;
     for (final r in rows) {
       final c = (r['c'] as num).toInt();
       final st = ItemStatusX.fromId(r['status'] as String);
@@ -220,6 +253,8 @@ class BackupDb {
         case ItemStatus.done:
           done = c;
           doneBytes = (r['b'] as num).toInt();
+        case ItemStatus.assumed:
+          assumed += c;
         case ItemStatus.pending:
         case ItemStatus.uploading:
           pending += c;
@@ -233,7 +268,7 @@ class BackupDb {
           unsupported = c;
       }
     }
-    return CategoryStats(done, doneBytes, pending, failed, missing, tooBig, unsupported);
+    return CategoryStats(done, doneBytes, pending, failed, missing, tooBig, unsupported, assumed);
   }
 
   Future<int> totalDoneBytes() async {
@@ -340,6 +375,20 @@ class BackupDb {
     return CategoryStats(done, doneBytes, pending, failed, 0, 0, 0);
   }
 
+  /// A file already uploaded whose bytes are exactly these bytes.
+  Future<ItemRecord?> findUploadedByHash(String category, String sha256) async {
+    if (sha256.isEmpty) return null;
+    final d = await db;
+    final rows = await d.query(
+      'items',
+      where: 'category = ? AND sha256 = ? AND status = ?',
+      whereArgs: [category, sha256, ItemStatus.done.id],
+      orderBy: 'updated_at DESC',
+      limit: 1,
+    );
+    return rows.isEmpty ? null : ItemRecord.fromRow(rows.first);
+  }
+
   // -------------------------------------------------------------- record
 
   /// Everything the app knows it uploaded, small enough to keep as JSON.
@@ -347,8 +396,10 @@ class BackupDb {
     final d = await db;
     final rows = await d.query(
       'items',
-      columns: ['category', 'key', 'name', 'path', 'size', 'mtime', 'message_id'],
-      where: "status = 'done'",
+      columns: [
+        'category', 'key', 'name', 'path', 'size', 'mtime', 'message_id', 'sha256', 'status'
+      ],
+      where: "status IN ('done', 'assumed')",
       orderBy: 'category, name',
     );
     return {
@@ -382,8 +433,11 @@ class BackupDb {
             'path': (m['path'] as String?) ?? '',
             'size': (m['size'] as num?)?.toInt() ?? 0,
             'mtime': (m['mtime'] as num?)?.toInt() ?? 0,
-            'status': ItemStatus.done.id,
+            'status': (m['status'] as String?) == ItemStatus.assumed.id
+                ? ItemStatus.assumed.id
+                : ItemStatus.done.id,
             'message_id': (m['message_id'] as num?)?.toInt(),
+            'sha256': m['sha256'] as String?,
             'error': null,
             'updated_at': DateTime.now().millisecondsSinceEpoch,
           },
@@ -402,7 +456,7 @@ class BackupDb {
     final d = await db;
     final scope = category == null ? '' : 'AND items.category = ?';
     final args = <Object?>[
-      ItemStatus.done.id,
+      ItemStatus.assumed.id,
       DateTime.now().millisecondsSinceEpoch,
       ItemStatus.pending.id,
       ItemStatus.uploading.id,

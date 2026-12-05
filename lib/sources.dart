@@ -278,6 +278,17 @@ class Sources {
     }
   }
 
+  /// SHA-256 of a file's bytes. This is what proves two files are the same
+  /// file; name and size alone do not.
+  static Future<String?> fileSha256(String path) async {
+    try {
+      final r = await _ch.invokeMapMethod<String, dynamic>('sha256', {'path': path});
+      return r?['sha256'] as String?;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Writes the upload record as JSON into the phone's Downloads folder.
   static Future<String?> saveRecord(String json, String name) async {
     try {

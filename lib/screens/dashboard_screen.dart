@@ -173,7 +173,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
             const SizedBox(height: 4),
             const Text(
-              'لو حذفت التطبيق، السجل بيتبني تاني من تيليجرام نفسه. '
+              'لو حذفت التطبيق، السجل بيتبني تاني من تيليجرام نفسه. المطابقة هنا '
+              'بالاسم والحجم بس، فبتتسجل «مفترض مرفوع» مش «متحقق». '
               'وملف JSON في مجلد Downloads للاحتياط.',
               style: TextStyle(fontSize: 12, color: Colors.grey),
             ),
@@ -185,7 +186,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 FilledButton.icon(
                   onPressed: _recordBusy ? null : _rebuildRecord,
                   icon: const Icon(Icons.cloud_download_outlined, size: 18),
-                  label: const Text('ابنِ السجل من تيليجرام'),
+                  label: const Text('ابنِ السجل من تيليجرام (اسم وحجم)'),
                 ),
                 OutlinedButton.icon(
                   onPressed: _recordBusy ? null : _exportRecord,
@@ -283,6 +284,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
             const SizedBox(height: 8),
             Text('مرفوع ${st.doneCount} · ${humanBytes(st.doneBytes)}',
                 style: const TextStyle(fontSize: 13, color: Color(0xFF1B7F3B))),
+            if (st.assumedCount > 0)
+              Text('مفترض مرفوع ${st.assumedCount} · مطابقة بالاسم والحجم، مش متحقق منها',
+                  style: const TextStyle(fontSize: 13, color: Color(0xFF8A6D00))),
             if (st.pendingCount > 0)
               Text('فاضل ${st.pendingCount}', style: const TextStyle(fontSize: 13)),
             if (st.failedCount > 0)
@@ -309,7 +313,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         dense: true,
         title: Text(r.name, maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: Text(
-          '${CategoryX.fromId(r.category).titleAr} · ${humanBytes(r.size)} · ${r.status.id}'
+          '${CategoryX.fromId(r.category).titleAr} · ${humanBytes(r.size)} · ${r.status.labelAr}'
           '${r.messageId != null ? " · رسالة ${r.messageId}" : ""}',
           style: const TextStyle(fontSize: 11),
         ),

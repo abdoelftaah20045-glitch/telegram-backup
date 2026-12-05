@@ -307,6 +307,25 @@ class BackupEngine {
             uploadPath = exported;
           }
 
+          // Same bytes already in Telegram? Hash once and match on the hash:
+          // a name and a size can be shared by two different files.
+          String? sha;
+          try {
+            sha = await Sources.fileSha256(uploadPath);
+          } catch (_) {
+            sha = null;
+          }
+          if (sha != null) {
+            final known = await db.findUploadedByHash(category.id, sha);
+            if (known != null) {
+              await db.setStatus(category.id, r.key, ItemStatus.done,
+                  messageId: known.messageId, sha256: sha);
+              skipped += 1;
+              emit(force: true);
+              continue;
+            }
+          }
+
           await db.setStatus(category.id, r.key, ItemStatus.uploading);
 
           var attempt = 0;
@@ -326,7 +345,8 @@ class BackupEngine {
                 },
                 cancelled: () => _cancelled,
               );
-              await db.setStatus(category.id, r.key, ItemStatus.done, messageId: msgId);
+              await db.setStatus(category.id, r.key, ItemStatus.done,
+                  messageId: msgId, sha256: sha);
               done += 1;
               bytesDone += state.total;
               addSample(bytesDone);
