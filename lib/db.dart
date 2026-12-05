@@ -340,6 +340,83 @@ class BackupDb {
     return CategoryStats(done, doneBytes, pending, failed, 0, 0, 0);
   }
 
+  // -------------------------------------------------------------- record
+
+  /// Everything the app knows it uploaded, small enough to keep as JSON.
+  Future<Map<String, Object?>> exportDone() async {
+    final d = await db;
+    final rows = await d.query(
+      'items',
+      columns: ['category', 'key', 'name', 'path', 'size', 'mtime', 'message_id'],
+      where: "status = 'done'",
+      orderBy: 'category, name',
+    );
+    return {
+      'app': 'telegram-backup',
+      'version': 1,
+      'exported_at': DateTime.now().toIso8601String(),
+      'count': rows.length,
+      'items': rows,
+    };
+  }
+
+  /// Merges an exported record back in. Returns how many rows it took.
+  Future<int> importDone(Map<String, dynamic> data) async {
+    final items = data['items'];
+    if (items is! List) throw const FormatException('الملف مش سجل نسخة احتياطية');
+    final d = await db;
+    var written = 0;
+    await d.transaction((txn) async {
+      for (final raw in items) {
+        if (raw is! Map) continue;
+        final m = Map<String, dynamic>.from(raw);
+        final category = m['category'] as String?;
+        final key = m['key'] as String?;
+        if (category == null || key == null || key.isEmpty) continue;
+        await txn.insert(
+          'items',
+          {
+            'category': category,
+            'key': key,
+            'name': (m['name'] as String?) ?? '',
+            'path': (m['path'] as String?) ?? '',
+            'size': (m['size'] as num?)?.toInt() ?? 0,
+            'mtime': (m['mtime'] as num?)?.toInt() ?? 0,
+            'status': ItemStatus.done.id,
+            'message_id': (m['message_id'] as num?)?.toInt(),
+            'error': null,
+            'updated_at': DateTime.now().millisecondsSinceEpoch,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+        written += 1;
+      }
+    });
+    return written;
+  }
+
+  /// Marks local files as uploaded when Telegram already holds the same name
+  /// and size. This is what recovers the record after a reinstall: the app
+  /// reads Saved Messages instead of trusting a database that is gone.
+  Future<int> reconcileWithRemote() async {
+    final d = await db;
+    return d.rawUpdate(
+      "UPDATE items SET status = ?, message_id = ("
+      "  SELECT r.message_id FROM remote r WHERE r.category = items.category"
+      "  AND r.name = items.name AND r.size = items.size LIMIT 1), updated_at = ? "
+      "WHERE status IN (?, ?, ?) AND EXISTS ("
+      "  SELECT 1 FROM remote r WHERE r.category = items.category"
+      "  AND r.name = items.name AND r.size = items.size)",
+      [
+        ItemStatus.done.id,
+        DateTime.now().millisecondsSinceEpoch,
+        ItemStatus.pending.id,
+        ItemStatus.uploading.id,
+        ItemStatus.failed.id,
+      ],
+    );
+  }
+
   // ------------------------------------------------------------ dashboard
 
   Future<List<ItemRecord>> searchItems(String query, {int limit = 200}) async {

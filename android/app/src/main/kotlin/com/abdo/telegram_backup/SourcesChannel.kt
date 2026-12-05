@@ -106,6 +106,13 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
             if (p != null) File(p).delete()
             true
         }
+        "saveRecord" -> saveRecord(
+            call.argument<String>("json") ?: "",
+            call.argument<String>("name") ?: "telegram-backup-record.json",
+        )
+        "readRecord" -> readRecord(
+            call.argument<String>("name") ?: "telegram-backup-record.json",
+        )
         else -> throw IllegalArgumentException("unknown method " + call.method)
     }
 
@@ -235,6 +242,98 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
      * "wifi" also covers ethernet; "mobile" is what the Wi-Fi-only switch
      * refuses to upload on.
      */
+    /**
+     * The upload record as JSON in the public Downloads folder, so it survives
+     * an uninstall. Android 10+ goes through MediaStore.Downloads; older
+     * versions write the file directly.
+     */
+    private fun saveRecord(json: String, name: String): Map<String, Any?> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val col = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            // Replace the previous export instead of piling up copies.
+            try {
+                ctx.contentResolver.delete(
+                    col, MediaStore.MediaColumns.DISPLAY_NAME + " = ?", arrayOf(name)
+                )
+            } catch (_: Throwable) {
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = try {
+                ctx.contentResolver.insert(col, values)
+            } catch (t: Throwable) {
+                null
+            } ?: return mapOf("path" to null, "error" to "insert_failed")
+            try {
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+                ctx.contentResolver.update(
+                    uri,
+                    ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                    null,
+                    null,
+                )
+                return mapOf("path" to ("Downloads/" + name), "uri" to uri.toString())
+            } catch (t: Throwable) {
+                try {
+                    ctx.contentResolver.delete(uri, null, null)
+                } catch (_: Throwable) {
+                }
+                return mapOf("path" to null, "error" to (t.message ?: "write_failed"))
+            }
+        }
+        return try {
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (!dir.exists()) dir.mkdirs()
+            val f = File(dir, name)
+            f.writeText(json)
+            MediaScannerConnection.scanFile(
+                ctx, arrayOf(f.absolutePath), arrayOf("application/json"), null
+            )
+            mapOf("path" to f.absolutePath, "uri" to null)
+        } catch (t: Throwable) {
+            mapOf("path" to null, "error" to (t.message ?: "write_failed"))
+        }
+    }
+
+    private fun readRecord(name: String): Map<String, Any?> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val col = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            try {
+                ctx.contentResolver.query(
+                    col,
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    MediaStore.MediaColumns.DISPLAY_NAME + " = ?",
+                    arrayOf(name),
+                    null,
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val uri = ContentUris.withAppendedId(col, c.getLong(0))
+                        val text = ctx.contentResolver.openInputStream(uri)
+                            ?.use { it.readBytes().toString(Charsets.UTF_8) }
+                        if (text != null) return mapOf("json" to text)
+                    }
+                }
+            } catch (t: Throwable) {
+                return mapOf("json" to null, "error" to (t.message ?: "read_failed"))
+            }
+            return mapOf("json" to null, "error" to "not_found")
+        }
+        return try {
+            val f = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                name,
+            )
+            if (f.exists()) mapOf("json" to f.readText())
+            else mapOf("json" to null, "error" to "not_found")
+        } catch (t: Throwable) {
+            mapOf("json" to null, "error" to (t.message ?: "read_failed"))
+        }
+    }
+
     private fun networkType(): String {
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val net = cm.activeNetwork ?: return "none"

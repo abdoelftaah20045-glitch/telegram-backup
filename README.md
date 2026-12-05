@@ -30,3 +30,21 @@ https://github.com/abdoelftaah20045-glitch/telegram-backup/releases/latest
 - `lib/backup_engine.dart` — الطابور، إعادة المحاولة، التقدّم.
 - `lib/db.dart` — قاعدة البيانات المحلية (sqflite) عشان كل ملف يترفع مرة واحدة.
 - `android/app/src/main/kotlin/.../SourcesChannel.kt` — قراءة الصور والفيديوهات والصوتيات من MediaStore، والتطبيقات من PackageManager، وتجميع الـ APK مع الـ splits في ملف واحد.
+
+## التحديثات والتوقيع
+
+كل بناء بيتوقّع بمفتاح واحد ثابت (`android/key.properties` جوه الـ CI من
+secrets الريبو: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+`ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`). عشان كده النسخة الجديدة بتتثبّت
+فوق القديمة من غير حذف. الـ `versionCode` بيزيد لوحده مع كل run
+(`--build-number ${{ github.run_number }}`)، فالنسخة دايمًا بتتقدّم.
+
+**متبقّي (مش مبني لسه):** فحص صفحة الـ release من جوه التطبيق، ولما يلاقي
+`versionCode` أحدث ينزّل الـ APK ويسلّمه لـ PackageInstaller عشان ما يحتاجش
+ينزّل الملف بإيده.
+
+## سجل الرفع
+
+`lib/record.dart` — تصدير السجل كـ JSON في مجلد Downloads، واستيراده تاني،
+وكمان إعادة بناء السجل من الرسائل المحفوظة في تيليجرام نفسه (لو التطبيق
+اتحذف، مش بيرفع حاجة مرتين).

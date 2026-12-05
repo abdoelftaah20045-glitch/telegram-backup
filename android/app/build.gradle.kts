@@ -1,8 +1,24 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// The release key is pinned: one keystore for every build, kept in the CI
+// secrets, so an update installs over the previous version instead of forcing
+// an uninstall. Without it (a local build, a fork) this falls back to the
+// debug key, which is fine for testing and useless for updates.
+val keyPropertiesFile = rootProject.file("key.properties")
+val keyProperties = Properties().apply {
+    if (keyPropertiesFile.exists()) {
+        FileInputStream(keyPropertiesFile).use { load(it) }
+    }
+}
+val hasPinnedKey = keyPropertiesFile.exists() &&
+    keyProperties.getProperty("storeFile")?.isNotBlank() == true
 
 android {
     namespace = "com.abdo.telegram_backup"
@@ -28,11 +44,26 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasPinnedKey) {
+            create("release") {
+                storeFile = file(keyProperties.getProperty("storeFile"))
+                storePassword = keyProperties.getProperty("storePassword")
+                keyAlias = keyProperties.getProperty("keyAlias")
+                keyPassword = keyProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // Self-signed with the debug key: the APK is installed by hand, never
-            // through Play, so no keystore secret is needed in the public repo.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasPinnedKey) {
+                signingConfigs.getByName("release")
+            } else {
+                // No key in this checkout: sign with the debug key so the build
+                // still produces an installable APK.
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

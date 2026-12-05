@@ -51,3 +51,6 @@ app.*.map.json
 android/local.properties
 *.jks
 *.keystore
+
+# pinned release signing key: CI writes it from secrets
+android/key.properties

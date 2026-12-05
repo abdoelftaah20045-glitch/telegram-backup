@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../backup_engine.dart';
 import '../db.dart';
 import '../main.dart';
+import '../record.dart';
 import '../sources.dart';
 
 /// Everything the app knows about his files: what is uploaded, what is left,
@@ -21,6 +22,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   final _searchCtrl = TextEditingController();
   bool _loading = true;
   String? _note;
+  String? _recordNote;
+  bool _recordBusy = false;
 
   @override
   void initState() {
@@ -93,6 +96,119 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
+  Future<void> _exportRecord() async {
+    setState(() {
+      _recordBusy = true;
+      _recordNote = 'بنكتب السجل في Downloads...';
+    });
+    try {
+      final tools = RecordTools(tg: App.tg, db: App.db);
+      final path = await tools.exportToDownloads();
+      if (!mounted) return;
+      setState(() => _recordNote = path == null
+          ? 'مش قادرين نكتب الملف في Downloads'
+          : 'السجل اتحفظ: $path');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _recordNote = 'التصدير فشل: $e');
+    } finally {
+      if (mounted) setState(() => _recordBusy = false);
+    }
+  }
+
+  Future<void> _importRecord() async {
+    setState(() {
+      _recordBusy = true;
+      _recordNote = 'بنقرا السجل من Downloads...';
+    });
+    try {
+      final tools = RecordTools(tg: App.tg, db: App.db);
+      final n = await tools.importFromDownloads();
+      if (!mounted) return;
+      setState(() => _recordNote = 'اتقري السجل: $n ملف');
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _recordNote = 'الاستيراد فشل: $e');
+    } finally {
+      if (mounted) setState(() => _recordBusy = false);
+    }
+  }
+
+  /// After a reinstall the local record is gone but Telegram still has every
+  /// file: read Saved Messages and mark those files as uploaded.
+  Future<void> _rebuildRecord() async {
+    setState(() {
+      _recordBusy = true;
+      _recordNote = 'بنقرا الرسائل المحفوظة...';
+    });
+    try {
+      final tools = RecordTools(tg: App.tg, db: App.db);
+      final n = await tools.rebuildFromTelegram(
+        onProgress: (pages, found) {
+          if (!mounted) return;
+          setState(() => _recordNote = 'بنقرا: $pages صفحة · $found ملف');
+        },
+      );
+      if (!mounted) return;
+      setState(() => _recordNote = 'السجل اتبنى من تيليجرام: $n ملف');
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _recordNote = 'إعادة البناء فشلت: $e');
+    } finally {
+      if (mounted) setState(() => _recordBusy = false);
+    }
+  }
+
+  Widget _recordCard() {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('سجل الرفع',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            const Text(
+              'لو حذفت التطبيق، السجل بيتبني تاني من تيليجرام نفسه. '
+              'وملف JSON في مجلد Downloads للاحتياط.',
+              style: TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.icon(
+                  onPressed: _recordBusy ? null : _rebuildRecord,
+                  icon: const Icon(Icons.cloud_download_outlined, size: 18),
+                  label: const Text('ابنِ السجل من تيليجرام'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _recordBusy ? null : _exportRecord,
+                  icon: const Icon(Icons.save_alt, size: 18),
+                  label: const Text('تصدير'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _recordBusy ? null : _importRecord,
+                  icon: const Icon(Icons.restore_page_outlined, size: 18),
+                  label: const Text('استيراد'),
+                ),
+              ],
+            ),
+            if (_recordNote != null) ...[
+              const SizedBox(height: 8),
+              Text(_recordNote!, style: const TextStyle(fontSize: 12)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -116,6 +232,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       child: Text(_note!),
                     ),
                   ),
+                _recordCard(),
                 for (final c in Category.values) _categoryCard(c),
                 const SizedBox(height: 12),
                 TextField(

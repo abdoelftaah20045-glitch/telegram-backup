@@ -278,6 +278,29 @@ class Sources {
     }
   }
 
+  /// Writes the upload record as JSON into the phone's Downloads folder.
+  static Future<String?> saveRecord(String json, String name) async {
+    try {
+      final r = await _ch.invokeMapMethod<String, dynamic>('saveRecord', {
+        'json': json,
+        'name': name,
+      });
+      return r?['path'] as String?;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Reads that JSON back out of Downloads.
+  static Future<String?> readRecord(String name) async {
+    try {
+      final r = await _ch.invokeMapMethod<String, dynamic>('readRecord', {'name': name});
+      return r?['json'] as String?;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> deleteExport(String path) async {
     try {
       await _ch.invokeMethod('deleteExport', {'path': path});
