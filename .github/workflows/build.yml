@@ -36,16 +36,35 @@ jobs:
       - name: Analyze
         run: flutter analyze
 
-      - name: Build release APK
+      # His phone only: small enough to send straight to him in Telegram.
+      - name: Build arm64-only APK
+        run: |
+          flutter build apk --release --target-platform android-arm64 \
+            --obfuscate --split-debug-info=build/symbols-arm64 --tree-shake-icons
+          cp build/app/outputs/flutter-apk/app-release.apk \
+             build/app/outputs/flutter-apk/telegram-backup-arm64.apk
+
+      # Phone + the old 32-bit tablet: the one to install from a link.
+      - name: Build multi-ABI APK
         run: flutter build apk --release --target-platform android-arm,android-arm64
 
-      - name: Show APK
-        run: ls -la build/app/outputs/flutter-apk/
+      - name: Inspect APKs
+        run: |
+          ls -la build/app/outputs/flutter-apk/
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | tail -1)
+          for f in app-release.apk telegram-backup-arm64.apk; do
+            echo "== $f"
+            "$AAPT" dump badging "build/app/outputs/flutter-apk/$f" \
+              | grep -E "package:|sdkVersion|targetSdkVersion|native-code" || true
+            du -h "build/app/outputs/flutter-apk/$f"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
           name: telegram-backup-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: |
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/flutter-apk/telegram-backup-arm64.apk
 
       - name: Publish APK on the latest release
         uses: softprops/action-gh-release@v2
@@ -55,7 +74,9 @@ jobs:
           body: |
             APK جاهز للتركيب على الأندرويد.
             نزّل app-release.apk من تحت وثبّته.
-          files: build/app/outputs/flutter-apk/app-release.apk
+          files: |
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/flutter-apk/telegram-backup-arm64.apk
           make_latest: true
           overwrite_files: true
         env:
