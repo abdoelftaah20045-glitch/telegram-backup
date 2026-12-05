@@ -1,13 +1,19 @@
 package com.abdo.telegram_backup
 
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.media.MediaScannerConnection
 import android.os.Build
+import android.os.Environment
 import android.os.PowerManager
+import android.app.PendingIntent
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -17,6 +23,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /**
@@ -78,6 +85,13 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
             UploadService.stop(ctx)
             true
         }
+        "saveToMediaStore" -> saveToMediaStore(
+            call.argument<String>("kind") ?: "images",
+            call.argument<String>("path") ?: "",
+            call.argument<String>("name") ?: "file",
+            (call.argument<Number>("mtime") ?: 0).toLong()
+        )
+        "installApks" -> installApks(call.argument<String>("path") ?: "")
         "networkType" -> networkType()
         "acquireWakeLock" -> {
             acquireWakeLock()
@@ -93,6 +107,126 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
             true
         }
         else -> throw IllegalArgumentException("unknown method " + call.method)
+    }
+
+    // -------------------------------------------------------------- restore
+
+    /**
+     * Writes a restored file into MediaStore so the gallery, the music player
+     * and every other app can see it. On Android 10+ the row is inserted as
+     * pending, filled, then published - that is what makes it appear.
+     */
+    private fun saveToMediaStore(kind: String, path: String, name: String, mtime: Long): Map<String, Any?> {
+        val src = File(path)
+        if (!src.exists()) return mapOf("error" to "missing")
+        val collection = when (kind) {
+            "videos" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            else -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        val relative = when (kind) {
+            "videos" -> Environment.DIRECTORY_MOVIES
+            "audio" -> Environment.DIRECTORY_MUSIC
+            else -> Environment.DIRECTORY_PICTURES
+        }
+        val fallbackMime = when (kind) {
+            "videos" -> "video/mp4"
+            "audio" -> "audio/mpeg"
+            else -> "image/jpeg"
+        }
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: fallbackMime
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relative + "/TelegramBackup")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = ctx.contentResolver.insert(collection, values)
+                ?: return mapOf("error" to "insert_failed")
+            try {
+                ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(src).use { it.copyTo(out, BUF) }
+                } ?: return mapOf("error" to "open_failed")
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                ctx.contentResolver.update(uri, done, null, null)
+            } catch (t: Throwable) {
+                try {
+                    ctx.contentResolver.delete(uri, null, null)
+                } catch (ignored: Throwable) {
+                }
+                return mapOf("error" to "write_failed", "message" to t.message)
+            }
+            return mapOf("path" to uri.toString())
+        }
+
+        @Suppress("DEPRECATION")
+        val dir = File(Environment.getExternalStoragePublicDirectory(relative), "TelegramBackup")
+        if (!dir.exists() && !dir.mkdirs()) return mapOf("error" to "no_dir")
+        val out = File(dir, name)
+        try {
+            FileInputStream(src).use { input ->
+                out.outputStream().use { o -> input.copyTo(o, BUF) }
+            }
+        } catch (t: Throwable) {
+            return mapOf("error" to "write_failed", "message" to t.message)
+        }
+        MediaScannerConnection.scanFile(ctx, arrayOf(out.absolutePath), null, null)
+        return mapOf("path" to out.absolutePath)
+    }
+
+    /**
+     * Installs a .apks (base APK plus its splits) as one app through
+     * PackageInstaller. Android shows its own "allow installs from this app"
+     * prompt the first time.
+     */
+    private fun installApks(path: String): Map<String, Any?> {
+        val zip = File(path)
+        if (!zip.exists()) return mapOf("error" to "missing")
+        val dir = File(ctx.cacheDir, "apk-install").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val apks = ArrayList<File>()
+        try {
+            ZipInputStream(zip.inputStream().buffered()).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (entry.isDirectory) continue
+                    val fileName = File(entry.name).name
+                    if (!fileName.endsWith(".apk", true)) continue
+                    val out = File(dir, fileName)
+                    out.outputStream().use { os -> zis.copyTo(os, BUF) }
+                    apks.add(out)
+                }
+            }
+        } catch (t: Throwable) {
+            return mapOf("error" to "unzip_failed", "message" to t.message)
+        }
+        if (apks.isEmpty()) return mapOf("error" to "no_apk")
+        val installer = ctx.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+        return try {
+            val sessionId = installer.createSession(params)
+            installer.openSession(sessionId).use { session ->
+                for (apk in apks) {
+                    session.openWrite(apk.name, 0, apk.length()).use { out ->
+                        FileInputStream(apk).use { it.copyTo(out, BUF) }
+                        session.fsync(out)
+                    }
+                }
+                val intent = Intent(ctx, InstallResultReceiver::class.java)
+                    .setAction(InstallResultReceiver.ACTION)
+                val pi = PendingIntent.getBroadcast(
+                    ctx, sessionId, intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                )
+                session.commit(pi.intentSender)
+            }
+            mapOf("ok" to true, "parts" to apks.size)
+        } catch (t: Throwable) {
+            mapOf("error" to "install_failed", "message" to t.message)
+        }
     }
 
     // --------------------------------------------------------- run plumbing

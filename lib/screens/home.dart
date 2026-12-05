@@ -5,6 +5,8 @@ import '../backup_engine.dart';
 import '../db.dart';
 import '../main.dart';
 import '../sources.dart';
+import 'dashboard_screen.dart';
+import 'restore_screen.dart';
 import 'run.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -211,6 +213,30 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   const SizedBox(height: 12),
                   for (final c in Category.values) _categoryCard(c, cs),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => const RestoreScreen()),
+                          ),
+                          icon: const Icon(Icons.settings_backup_restore),
+                          label: const Text('استعادة'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => const DashboardScreen()),
+                          ),
+                          icon: const Icon(Icons.dashboard_outlined),
+                          label: const Text('لوحة التحكم'),
+                        ),
+                      ),
+                    ],
+                  ),
                   const SizedBox(height: 8),
                   Card(
                     child: SwitchListTile(

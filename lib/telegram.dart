@@ -244,6 +244,117 @@ class TelegramService {
     }
   }
 
+  /// One page of Saved Messages, newest first when [fromMessageId] is 0.
+  Future<List<td.Message>> pageSavedMessages({int fromMessageId = 0, int limit = 100}) async {
+    final client = _client;
+    if (client == null) throw TgError('مش متصل');
+    final chatId = await savedChatId();
+    final res = await client.invoke(
+      td.GetChatHistory(
+        chatId: chatId,
+        fromMessageId: fromMessageId,
+        offset: 0,
+        limit: limit,
+        onlyLocal: false,
+      ),
+      timeout: const Duration(seconds: 60),
+    );
+    return res.messages;
+  }
+
+  /// Brings one message's file back to this phone and returns its local path.
+  Future<String?> downloadFile({
+    required int chatId,
+    required int messageId,
+    required void Function(int downloaded, int total) onProgress,
+    required bool Function() cancelled,
+  }) async {
+    final client = _client;
+    if (client == null) throw TgError('مش متصل');
+    td.File? f;
+    try {
+      final m = await client.invoke(
+        td.GetMessage(chatId: chatId, messageId: messageId),
+        timeout: const Duration(seconds: 45),
+      );
+      f = _fileOf(m);
+    } on td.TdException catch (e) {
+      throw TgError(_readable(e.message), retryAfter: _flood(e.message));
+    }
+    if (f == null) throw TgError('الرسالة دي مفيهاش ملف');
+    if (f.local.isDownloadingCompleted && f.local.path.isNotEmpty) {
+      onProgress(f.size, f.size);
+      return f.local.path;
+    }
+    try {
+      await client.invoke(
+        td.DownloadFile(
+          fileId: f.id,
+          priority: 32,
+          offset: 0,
+          limit: 0,
+          synchronous: false,
+        ),
+        timeout: const Duration(seconds: 60),
+      );
+    } on td.TdException catch (e) {
+      throw TgError(_readable(e.message), retryAfter: _flood(e.message));
+    }
+
+    var last = -1;
+    var lastChange = DateTime.now();
+    final deadline = DateTime.now().add(const Duration(hours: 6));
+    while (true) {
+      if (cancelled()) throw TgCancelled();
+      td.Message m;
+      try {
+        m = await client.invoke(
+          td.GetMessage(chatId: chatId, messageId: messageId),
+          timeout: const Duration(seconds: 45),
+        );
+      } on td.TdException catch (e) {
+        throw TgError(_readable(e.message), retryAfter: _flood(e.message));
+      }
+      final file = _fileOf(m);
+      if (file != null) {
+        final done = file.local.downloadedSize;
+        final total = file.size > 0 ? file.size : file.expectedSize;
+        if (done != last) {
+          last = done;
+          lastChange = DateTime.now();
+          onProgress(done, total);
+        }
+        if (file.local.isDownloadingCompleted && file.local.path.isNotEmpty) {
+          onProgress(total, total);
+          return file.local.path;
+        }
+      }
+      if (DateTime.now().difference(lastChange) > const Duration(seconds: 90)) {
+        throw TgError('التحميل واقف: مفيش بيانات بتنزل');
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        throw TgError('التحميل خد وقت أطول من المسموح');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 1200));
+    }
+  }
+
+  /// Removes messages from his account for good (revoke = delete everywhere).
+  Future<void> deleteMessages(List<int> messageIds) async {
+    final client = _client;
+    if (client == null) throw TgError('مش متصل');
+    if (messageIds.isEmpty) return;
+    final chatId = await savedChatId();
+    try {
+      await client.invoke(
+        td.DeleteMessages(chatId: chatId, messageIds: messageIds, revoke: true),
+        timeout: const Duration(seconds: 60),
+      );
+    } on td.TdException catch (e) {
+      throw TgError(_readable(e.message), retryAfter: _flood(e.message));
+    }
+  }
+
   static td.File? _fileOf(td.Message m) {
     final c = m.content;
     if (c is td.MessageDocument) return c.document.document;

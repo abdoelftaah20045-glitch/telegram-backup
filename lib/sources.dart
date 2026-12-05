@@ -242,6 +242,42 @@ class Sources {
     return ExportResult(path, null);
   }
 
+  /// Puts a restored file into MediaStore so the gallery and other apps see
+  /// it (Android 10+ scoped storage), and returns the display path.
+  static Future<String?> saveToMediaStore(
+      Category category, String path, String name, int mtimeMs) async {
+    final kind = switch (category) {
+      Category.photos => 'images',
+      Category.videos => 'videos',
+      Category.audio => 'audio',
+      Category.apps => 'images',
+    };
+    try {
+      final r = await _ch.invokeMapMethod<String, dynamic>('saveToMediaStore', {
+        'kind': kind,
+        'path': path,
+        'name': name,
+        'mtime': mtimeMs,
+      });
+      return r?['path'] as String?;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /// Installs an .apks (base + splits) through PackageInstaller. Android shows
+  /// its own "allow installs from this app" prompt.
+  static Future<String> installApks(String path) async {
+    try {
+      final r = await _ch.invokeMapMethod<String, dynamic>('installApks', {'path': path});
+      if (r == null) return 'no_reply';
+      if (r['error'] != null) return '${r['error']}: ${r['message'] ?? ''}';
+      return 'ok';
+    } catch (e) {
+      return '$e';
+    }
+  }
+
   static Future<void> deleteExport(String path) async {
     try {
       await _ch.invokeMethod('deleteExport', {'path': path});

@@ -84,6 +84,22 @@ class CategoryStats {
 class BackupDb {
   Database? _db;
 
+  /// What is already in his Saved Messages, so a restore knows what to fetch.
+  static const String _remoteTable = '''
+    CREATE TABLE IF NOT EXISTS remote(
+      message_id INTEGER PRIMARY KEY,
+      category TEXT NOT NULL,
+      name TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      date INTEGER NOT NULL,
+      file_id INTEGER NOT NULL,
+      unique_id TEXT,
+      status TEXT NOT NULL,
+      error TEXT,
+      updated_at INTEGER NOT NULL
+    )
+  ''';
+
   Future<Database> get db async {
     final existing = _db;
     if (existing != null) return existing;
@@ -91,7 +107,7 @@ class BackupDb {
     final path = '$dir/backup.db';
     final opened = await openDatabase(
       path,
-      version: 1,
+      version: 2,
       onCreate: (d, v) async {
         await d.execute('''
           CREATE TABLE items(
@@ -110,6 +126,10 @@ class BackupDb {
         ''');
         await d.execute('CREATE UNIQUE INDEX idx_items_key ON items(category, key)');
         await d.execute('CREATE INDEX idx_items_status ON items(category, status)');
+        await d.execute(_remoteTable);
+      },
+      onUpgrade: (d, from, to) async {
+        if (from < 2) await d.execute(_remoteTable);
       },
     );
     _db = opened;
@@ -230,6 +250,121 @@ class BackupDb {
     return (rows.first['c'] as num?)?.toInt() ?? 0;
   }
 
+  // ------------------------------------------------------------- restore
+
+  /// Records messages found in Saved Messages. Returns how many are new.
+  Future<int> upsertRemote(List<RemoteItem> items) async {
+    final d = await db;
+    var added = 0;
+    await d.transaction((txn) async {
+      for (final it in items) {
+        final id = await txn.insert(
+          'remote',
+          {
+            'message_id': it.messageId,
+            'category': it.category,
+            'name': it.name,
+            'size': it.size,
+            'date': it.date,
+            'file_id': it.fileId,
+            'unique_id': it.uniqueId,
+            'status': 'pending',
+            'updated_at': DateTime.now().millisecondsSinceEpoch,
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+        if (id > 0) added += 1;
+      }
+    });
+    return added;
+  }
+
+  Future<List<RemoteItem>> remoteQueue({String? category, int limit = 200000}) async {
+    final d = await db;
+    final rows = await d.query(
+      'remote',
+      where: category == null
+          ? "status IN ('pending','failed')"
+          : "status IN ('pending','failed') AND category = ?",
+      whereArgs: category == null ? null : [category],
+      orderBy: 'date DESC',
+      limit: limit,
+    );
+    return rows
+        .map((r) => RemoteItem(
+              messageId: (r['message_id'] as num).toInt(),
+              category: r['category'] as String,
+              name: r['name'] as String,
+              size: (r['size'] as num).toInt(),
+              date: (r['date'] as num).toInt(),
+              fileId: (r['file_id'] as num).toInt(),
+              uniqueId: (r['unique_id'] as String?) ?? '',
+            ))
+        .toList();
+  }
+
+  Future<void> setRemoteStatus(int messageId, String status, {String? error}) async {
+    final d = await db;
+    await d.update(
+      'remote',
+      {
+        'status': status,
+        'error': error,
+        'updated_at': DateTime.now().millisecondsSinceEpoch,
+      },
+      where: 'message_id = ?',
+      whereArgs: [messageId],
+    );
+  }
+
+  Future<CategoryStats> remoteStats(String? category) async {
+    final d = await db;
+    final rows = await d.rawQuery(
+      'SELECT status, COUNT(*) AS c, COALESCE(SUM(size), 0) AS b FROM remote '
+      '${category == null ? '' : 'WHERE category = ?'} GROUP BY status',
+      category == null ? null : [category],
+    );
+    var done = 0, doneBytes = 0, pending = 0, failed = 0;
+    for (final r in rows) {
+      final c = (r['c'] as num).toInt();
+      switch (r['status'] as String) {
+        case 'restored':
+          done = c;
+          doneBytes = (r['b'] as num).toInt();
+        case 'pending':
+          pending = c;
+        case 'failed':
+          failed = c;
+      }
+    }
+    return CategoryStats(done, doneBytes, pending, failed, 0, 0, 0);
+  }
+
+  // ------------------------------------------------------------ dashboard
+
+  Future<List<ItemRecord>> searchItems(String query, {int limit = 200}) async {
+    final d = await db;
+    final q = '%${query.trim()}%';
+    final rows = await d.query(
+      'items',
+      where: 'name LIKE ? OR path LIKE ?',
+      whereArgs: [q, q],
+      orderBy: 'updated_at DESC',
+      limit: limit,
+    );
+    return rows.map(ItemRecord.fromRow).toList();
+  }
+
+  Future<void> markDeleted(String category, String key) async {
+    final d = await db;
+    await d.update(
+      'items',
+      {'status': 'deleted', 'updated_at': DateTime.now().millisecondsSinceEpoch},
+      where: 'category = ? AND key = ?',
+      whereArgs: [category, key],
+    );
+  }
+
   /// True when the file still exists with the same size we recorded.
   static Future<bool> stillThere(ItemRecord r) async {
     try {
@@ -241,4 +376,25 @@ class BackupDb {
       return false;
     }
   }
+}
+
+
+/// One file that lives in his Telegram account and can be restored.
+class RemoteItem {
+  RemoteItem({
+    required this.messageId,
+    required this.category,
+    required this.name,
+    required this.size,
+    required this.date,
+    required this.fileId,
+    required this.uniqueId,
+  });
+  final int messageId;
+  final String category;
+  final String name;
+  final int size;
+  final int date;
+  final int fileId;
+  final String uniqueId;
 }
