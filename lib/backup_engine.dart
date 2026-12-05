@@ -20,6 +20,9 @@ class BackupProgress {
     required this.currentName,
     required this.bytesPerSecond,
     required this.paused,
+    required this.currentBytes,
+    required this.currentTotal,
+    required this.lastError,
   });
 
   final Category category;
@@ -32,6 +35,9 @@ class BackupProgress {
   final String currentName;
   final double bytesPerSecond;
   final bool paused;
+  final int currentBytes;
+  final int currentTotal;
+  final String lastError;
 
   double get fraction => total == 0 ? 0 : (done + failed + skipped) / total;
   int get etaSeconds {
@@ -123,6 +129,9 @@ class BackupEngine {
         currentName: currentName,
         bytesPerSecond: rate,
         paused: _paused,
+        currentBytes: currentUploaded,
+        currentTotal: currentSize,
+        lastError: errors.isEmpty ? '' : errors.last,
       ));
     }
 
@@ -140,17 +149,6 @@ class BackupEngine {
       currentSize = r.size;
       emit();
 
-      // A file that vanished from the phone is not an error to retry forever.
-      var sourcePath = r.path;
-      if (category != Category.apps) {
-        if (!await BackupDb.stillThere(r)) {
-          await db.setStatus(category.id, r.key, ItemStatus.missing);
-          skipped += 1;
-          emit();
-          continue;
-        }
-      }
-
       if (r.size > maxFileBytes) {
         await db.setStatus(category.id, r.key, ItemStatus.tooBig);
         skipped += 1;
@@ -159,7 +157,22 @@ class BackupEngine {
       }
 
       String? exported;
-      var uploadPath = sourcePath;
+      var uploadPath = r.path;
+      if (category != Category.apps) {
+        // TDLib opens plain files only. Copy out of MediaStore into the app's
+        // cache first, so it always gets a path it can actually read.
+        final mediaId = int.tryParse(r.key.split(':').first) ?? 0;
+        final ex = await Sources.exportMedia(category, mediaId);
+        if (ex.path == null) {
+          await db.setStatus(category.id, r.key, ItemStatus.failed, error: ex.error);
+          failed += 1;
+          if (errors.length < 20) errors.add('${r.name}: ${ex.error}');
+          emit();
+          continue;
+        }
+        exported = ex.path;
+        uploadPath = ex.path!;
+      }
       if (category == Category.apps) {
         final pkg = r.key.contains(':') ? r.key.substring(0, r.key.lastIndexOf(':')) : r.path;
         exported = await Sources.exportApk(pkg);
@@ -204,6 +217,11 @@ class BackupEngine {
           break;
         } catch (e) {
           lastError = '$e';
+          // A stalled upload will not fix itself by retrying in 3 seconds; fail
+          // it visibly and move on so the run keeps going.
+          if (lastError.contains('واقف') || lastError.contains('مش قادرين') || lastError.contains('read_failed')) {
+            break;
+          }
           final wait = TelegramService.floodWait(e);
           currentUploaded = 0;
           if (wait != null) {

@@ -91,6 +91,22 @@ class _RunScreenState extends State<RunScreen> {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 12)),
+                      if (p.currentTotal > 0)
+                        Text(
+                          'الملف الحالي ${(100 * p.currentBytes / p.currentTotal).toStringAsFixed(0)}% '
+                          '(${humanBytes(p.currentBytes)} من ${humanBytes(p.currentTotal)})',
+                          style: const TextStyle(fontSize: 12, color: Colors.grey),
+                        ),
+                    ],
+                    if (p.failed > 0) ...[
+                      const SizedBox(height: 8),
+                      Text('فشل ${p.failed}',
+                          style: TextStyle(fontSize: 13, color: cs.error, fontWeight: FontWeight.bold)),
+                      if (p.lastError.isNotEmpty)
+                        Text(p.lastError,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11, color: cs.error)),
                     ],
                   ] else
                     const Text('بنجهّز القائمة...'),

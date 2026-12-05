@@ -44,6 +44,7 @@ class SourceItem {
     this.packageName,
     this.versionName,
     this.readable = true,
+    this.mediaId = 0,
   });
 
   final String key;
@@ -54,6 +55,7 @@ class SourceItem {
   final String? packageName;
   final String? versionName;
   final bool readable;
+  final int mediaId;
 
   factory SourceItem.fromMap(Map<dynamic, dynamic> m) => SourceItem(
         key: (m['key'] as String?) ?? '',
@@ -64,6 +66,7 @@ class SourceItem {
         packageName: m['package'] as String?,
         versionName: m['versionName'] as String?,
         readable: (m['readable'] as bool?) ?? true,
+        mediaId: (m['id'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -78,6 +81,12 @@ class DeviceInfo {
   final int sdk;
   final String model;
   final List<String> abis;
+}
+
+class ExportResult {
+  ExportResult(this.path, this.error);
+  final String? path;
+  final String? error;
 }
 
 class ApkProbe {
@@ -164,6 +173,25 @@ class Sources {
     final r = await _ch.invokeMapMethod<String, dynamic>('exportApk', {'package': packageName});
     if (r == null || r['path'] == null) return null;
     return r['path'] as String;
+  }
+
+  /// Copies one media item into the app's own cache and returns a real file
+  /// path. TDLib cannot open a content:// URI, so this step is not optional.
+  static Future<ExportResult> exportMedia(Category category, int id) async {
+    final kind = switch (category) {
+      Category.photos => 'images',
+      Category.videos => 'videos',
+      Category.audio => 'audio',
+      Category.apps => 'images',
+    };
+    final r = await _ch.invokeMapMethod<String, dynamic>('exportMedia', {'kind': kind, 'id': id});
+    if (r == null) return ExportResult(null, 'مفيش رد من أندرويد');
+    final path = r['path'] as String?;
+    if (path == null) {
+      final msg = (r['message'] as String?) ?? (r['error'] as String?) ?? 'مش قادرين نقرا الملف';
+      return ExportResult(null, msg);
+    }
+    return ExportResult(path, null);
   }
 
   static Future<void> deleteExport(String path) async {

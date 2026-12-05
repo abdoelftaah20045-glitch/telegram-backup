@@ -1,5 +1,6 @@
 package com.abdo.telegram_backup
 
+import android.content.ContentUris
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -49,6 +50,10 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
         "listApps" -> listApps()
         "probeApkRead" -> probeApkRead()
         "exportApk" -> exportApk(call.argument<String>("package") ?: "")
+        "exportMedia" -> exportMedia(
+            call.argument<String>("kind") ?: "images",
+            (call.argument<Number>("id") ?: 0).toLong()
+        )
         "deleteExport" -> {
             val p = call.argument<String>("path")
             if (p != null) File(p).delete()
@@ -213,7 +218,6 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
             } catch (t: Throwable) {
                 if (firstError.isEmpty()) firstError = "${t.javaClass.simpleName}: ${t.message}"
             }
-            if (tested >= 25) break
         }
         return mapOf(
             "tested" to tested,
@@ -221,6 +225,55 @@ class SourcesChannel(private val ctx: Context) : MethodChannel.MethodCallHandler
             "works" to (tested > 0 && ok == tested),
             "firstError" to firstError
         )
+    }
+
+    /**
+     * Copies one media item out of MediaStore into the app's own cache and
+     * returns that real file path. TDLib must never be handed a content://
+     * URI: it opens plain paths, and a path it cannot open stalls the upload.
+     */
+    private fun exportMedia(kind: String, id: Long): Map<String, Any?> {
+        if (id <= 0L) return mapOf("error" to "no_id")
+        val uri = ContentUris.withAppendedId(mediaUri(kind), id)
+        var name = "media-$id"
+        try {
+            ctx.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) name = c.getString(0) ?: name
+            }
+        } catch (t: Throwable) {
+        }
+        val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "_").takeLast(90)
+        val dir = File(ctx.cacheDir, "media-export").apply { mkdirs() }
+        val out = File(dir, "$id-$safe")
+        try {
+            val ins = ctx.contentResolver.openInputStream(uri)
+                ?: return mapOf("error" to "cannot_open", "message" to "openInputStream returned null")
+            ins.use { input ->
+                out.outputStream().buffered().use { os ->
+                    val buf = ByteArray(BUF)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        os.write(buf, 0, n)
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            out.delete()
+            return mapOf(
+                "error" to "read_failed",
+                "message" to "${t.javaClass.simpleName}: ${t.message}"
+            )
+        }
+        if (out.length() <= 0L) {
+            out.delete()
+            return mapOf("error" to "empty")
+        }
+        return mapOf("path" to out.absolutePath, "size" to out.length())
     }
 
     /**

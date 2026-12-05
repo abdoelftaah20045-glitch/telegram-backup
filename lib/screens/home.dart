@@ -199,7 +199,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    works ? 'قراءة التطبيقات شغالة على الجهاز ده' : 'أندرويد مانع قراءة التطبيقات هنا',
+                    works ? 'قراءة التطبيقات شغالة (${probe.readable} من ${probe.tested})' : 'أندرويد مانع قراءة التطبيقات هنا',
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
                       color: works ? const Color(0xFF1B7F3B) : cs.onErrorContainer,
@@ -208,8 +208,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   const SizedBox(height: 4),
                   Text(
                     works
-                        ? 'جربنا ${probe.tested} تطبيق وقرينا ${probe.readable} منهم.'
-                        : 'جربنا ${probe.tested} وقرينا ${probe.readable}. ${probe.firstError}',
+                        ? '${probe.readable} من ${probe.tested} تطبيق مثبّت اتقروا كلهم.'
+                        : '${probe.readable} من ${probe.tested} تطبيق بس اتقرأ. ${probe.firstError}',
                     style: const TextStyle(fontSize: 12),
                   ),
                 ],

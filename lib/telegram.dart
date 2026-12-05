@@ -189,13 +189,14 @@ class TelegramService {
             caption: td.FormattedText(text: caption, entities: const <td.TextEntity>[]),
           ),
         ),
-        timeout: const Duration(minutes: 3),
+        timeout: const Duration(seconds: 90),
       );
     } on td.TdException catch (e) {
       throw TgError(_readable(e.message), retryAfter: _flood(e.message));
     }
 
     var lastUploaded = 0;
+    var lastChange = DateTime.now();
     final deadline = DateTime.now().add(const Duration(hours: 6));
     while (true) {
       if (cancelled()) {
@@ -223,6 +224,7 @@ class TelegramService {
         final up = f.remote.uploadedSize;
         if (up != lastUploaded) {
           lastUploaded = up;
+          lastChange = DateTime.now();
           onProgress(up, total);
         }
         if (f.remote.isUploadingCompleted) {
@@ -232,6 +234,11 @@ class TelegramService {
       }
       if (DateTime.now().isAfter(deadline)) {
         throw TgError('الملف خد وقت أطول من المسموح');
+      }
+      // A dead progress bar is worse than an error: if Telegram takes no bytes
+      // for a minute and a half, stop and report it instead of sitting there.
+      if (DateTime.now().difference(lastChange) > const Duration(seconds: 90)) {
+        throw TgError('الرفع واقف: مفيش أي بيانات اتحركت لمدة 90 ثانية');
       }
       await Future<void>.delayed(const Duration(milliseconds: 1200));
     }
