@@ -1,0 +1,38 @@
+name: debug-build
+
+# For local work and forks: builds with the debug key and publishes nothing but
+# an artifact. It never touches the apk-latest release, so a machine without the
+# signing secrets can still produce an APK to test with.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-debug:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.2"
+          channel: stable
+          cache: true
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Build debug APK
+        run: flutter build apk --debug --build-name 0.0.0-debug --build-number 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telegram-backup-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk

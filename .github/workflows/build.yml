@@ -1,5 +1,9 @@
 name: build-apk
 
+# The link Abd installs from is apk-latest. Nothing may reach that tag unless
+# the build was signed with the pinned key, so the chain is:
+#   signing-guard -> build -> (signature check) -> publish
+# A missing or wrong secret fails the first job and nothing is built at all.
 on:
   push:
     branches: [main]
@@ -8,8 +12,52 @@ on:
 permissions:
   contents: write
 
+env:
+  # Certificate of the pinned release key. Both APKs must carry exactly this.
+  PINNED_CERT_SHA256: 3de79965b438d35ca28e7a688ec625871ea7ddf9734a415cdf6411a82a0eaee5
+  # The keystore file itself, so a different keystore with a similar cert cannot slip in.
+  EXPECTED_KEYSTORE_SHA256: 57a5a16634acb14e45746f6dd1d11d9201d12f96536f14732bb21f93e8f573f5
+
 jobs:
+  # Runs before anything is built. There is no debug fallback on this path:
+  # without the pinned key there is no release build at all.
+  signing-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require and verify the pinned signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -uo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [ -n "${KEYSTORE_BASE64:-}" ] || fail "ANDROID_KEYSTORE_BASE64 is missing: refusing to build or publish a release"
+          [ -n "${KEYSTORE_PASSWORD:-}" ] || fail "ANDROID_KEYSTORE_PASSWORD is missing"
+          [ -n "${KEY_ALIAS:-}" ] || fail "ANDROID_KEY_ALIAS is missing"
+          [ -n "${KEY_PASSWORD:-}" ] || fail "ANDROID_KEY_PASSWORD is missing"
+
+          KS="$RUNNER_TEMP/release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KS" 2>/dev/null || fail "ANDROID_KEYSTORE_BASE64 is not valid base64"
+          [ -s "$KS" ] || fail "the decoded keystore is empty"
+
+          keytool -list -keystore "$KS" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" > /dev/null 2>&1 \
+            || fail "the keystore does not open with the stored password and alias"
+
+          cert=$(keytool -list -v -keystore "$KS" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" 2>/dev/null \
+            | grep -o -E '([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}' | head -1 | tr -d ':' | tr 'A-F' 'a-f')
+          [ -n "$cert" ] || fail "could not read a certificate from the keystore"
+          [ "$cert" = "$PINNED_CERT_SHA256" ] || fail "the stored key is not the pinned one (got $cert)"
+
+          file_hash=$(sha256sum "$KS" | cut -d' ' -f1)
+          echo "keystore sha256: $file_hash"
+          echo "certificate sha256: $cert"
+          [ "$file_hash" = "$EXPECTED_KEYSTORE_SHA256" ] || fail "the keystore file is not the pinned one (got $file_hash)"
+          echo "pinned signing key verified before any build"
+
   build:
+    needs: signing-guard
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,20 +78,14 @@ jobs:
           flutter --version
           java -version
 
-      # One keystore for every build, kept in the repo secrets, so a new APK
-      # installs over the old one. Missing secrets only happen on a fork or a
-      # local checkout; the build then falls back to the debug key.
-      - name: Pinned signing key
+      - name: Write the signing config
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::warning::No signing secrets here: building with the debug key. Updates will not install over a pinned build."
-            exit 0
-          fi
+          set -euo pipefail
           KEYSTORE="$RUNNER_TEMP/release.jks"
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
           {
@@ -52,7 +94,7 @@ jobs:
             echo "keyAlias=$KEY_ALIAS"
             echo "keyPassword=$KEY_PASSWORD"
           } > android/key.properties
-          echo "keystore written: $(sha256sum "$KEYSTORE" | cut -c1-16)"
+          test -s "$KEYSTORE" && test -s android/key.properties
 
       - name: Dependencies
         run: flutter pub get
@@ -88,25 +130,23 @@ jobs:
             du -h "build/app/outputs/flutter-apk/$f"
           done
 
-      # Proof in the log that both APKs carry the pinned key, not a fresh debug
-      # key that would force an uninstall.
-      - name: Check signature
+      # Hard gate. No pinned key file means no publishable APK, and both APKs
+      # must carry the pinned certificate before anything is uploaded.
+      - name: Check both APKs are signed with the pinned key
         run: |
-          if [ ! -f "$RUNNER_TEMP/release.jks" ]; then
-            echo "no pinned key in this build; skipping the check"
-            exit 0
-          fi
-          EXPECTED=3de79965b438d35ca28e7a688ec625871ea7ddf9734a415cdf6411a82a0eaee5
+          set -uo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [ -s android/key.properties ] || fail "no signing config was written: refusing to continue with a debug-signed APK"
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | tail -1)
+          [ -n "$APKSIGNER" ] || fail "apksigner not found"
           for f in app-release.apk telegram-backup-arm64.apk; do
-            GOT=$("$APKSIGNER" verify --print-certs "build/app/outputs/flutter-apk/$f" \
-              | grep -o -E '[0-9a-f]{64}' | head -1)
-            echo "$f certificate SHA-256: ${GOT:-none}"
-            if [ "$GOT" != "$EXPECTED" ]; then
-              echo "::error::$f is not signed with the pinned key (got ${GOT:-none})"
-              exit 1
-            fi
+            apk="build/app/outputs/flutter-apk/$f"
+            [ -s "$apk" ] || fail "$f is missing"
+            got=$("$APKSIGNER" verify --print-certs "$apk" | grep -o -E '[0-9a-f]{64}' | head -1)
+            echo "$f certificate SHA-256: ${got:-none}"
+            [ "$got" = "$PINNED_CERT_SHA256" ] || fail "$f is not signed with the pinned key (got ${got:-none})"
           done
+          echo "both APKs carry the pinned certificate"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -114,6 +154,35 @@ jobs:
           path: |
             build/app/outputs/flutter-apk/app-release.apk
             build/app/outputs/flutter-apk/telegram-backup-arm64.apk
+
+  # The only job that touches apk-latest. It needs a green build, and it runs
+  # only from main, so a dispatched run on a branch can never publish.
+  publish:
+    needs: [signing-guard, build]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: apk-latest-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: telegram-backup-apk
+          path: apk
+
+      # Re-checked here, on the exact bytes about to be published.
+      - name: Re-verify the downloaded APKs
+        run: |
+          set -uo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | tail -1)
+          [ -n "$APKSIGNER" ] || fail "apksigner not found"
+          for f in app-release.apk telegram-backup-arm64.apk; do
+            [ -s "apk/$f" ] || fail "apk/$f did not come through the artifact"
+            got=$("$APKSIGNER" verify --print-certs "apk/$f" | grep -o -E '[0-9a-f]{64}' | head -1)
+            echo "$f certificate SHA-256: ${got:-none}"
+            [ "$got" = "$PINNED_CERT_SHA256" ] || fail "$f is not signed with the pinned key (got ${got:-none})"
+          done
 
       - name: Publish APK on the latest release
         uses: softprops/action-gh-release@v2
@@ -125,8 +194,8 @@ jobs:
             نزّل app-release.apk من تحت وثبّته.
             النسخة الجديدة بتتثبّت فوق القديمة من غير ما تحتاج تحذف التطبيق.
           files: |
-            build/app/outputs/flutter-apk/app-release.apk
-            build/app/outputs/flutter-apk/telegram-backup-arm64.apk
+            apk/app-release.apk
+            apk/telegram-backup-arm64.apk
           make_latest: true
           overwrite_files: true
         env:
